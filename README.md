@@ -53,6 +53,14 @@ limites manuais não há reset oficial: o valor exibido é quando o uso mais
 antigo da janela móvel de 7 dias expira — é ele que alimenta a projeção de
 horas e o sinal `!` de risco nessas ferramentas.
 
+O payload também expõe `quotaUsed`/`quotaTotal` por ferramenta e o dashboard
+mostra os dois números absolutos ("cota: 15.7M / ~87.4M (18%)"). No Codex o
+consumido é somado dos logs dentro da janela oficial e o total é **estimado**
+a partir do `used_percent` oficial (a conta não expõe o teto em tokens; os
+planos free de Codex/Claude/OpenCode também não publicam total fixo em tokens
+— são cotas variáveis em mensagens/créditos/requisições). Nas metas manuais,
+`quotaTotal` é o valor de `limits.json` e `quotaUsed`, o uso de 7 dias.
+
 ### Buzzer (alertas sonoros)
 
 | Pino | Uso |

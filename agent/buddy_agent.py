@@ -404,6 +404,47 @@ def scan_codex_limit() -> dict | None:
     return None
 
 
+def scan_codex_window_tokens(state: dict, resets_at: int, minutes: int) -> int:
+    """Tokens das requisições do Codex dentro da janela oficial atual.
+
+    Janela = [resets_at - minutes, resets_at]; soma o total_tokens dos eventos
+    token_count. Cacheado no state por 5min (janelas longas custam reler os
+    logs). Arquivos com mtime anterior ao início não têm eventos na janela
+    (os logs são append-only por sessão).
+    """
+    if not resets_at or not minutes:
+        return 0
+    start = resets_at - minutes * 60
+    cache = state.setdefault("codex_window_cache", {})
+    key = f"{resets_at}:{minutes}"
+    now = int(time.time())
+    if cache.get("key") == key and now - int(cache.get("ts") or 0) < 300:
+        return int(cache.get("used") or 0)
+    used = 0
+    for path in glob.glob(str(CODEX_DIR / "**" / "*.jsonl"), recursive=True):
+        try:
+            if os.path.getmtime(path) < start:
+                continue
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if '"token_count"' not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    ts = parse_iso(d.get("timestamp", ""))
+                    stamp = int(ts.timestamp()) if ts else 0
+                    if stamp < start or stamp > resets_at:
+                        continue
+                    u = ((d.get("payload") or {}).get("info") or {}).get("last_token_usage") or {}
+                    used += int(u.get("total_tokens") or ((u.get("input_tokens") or 0) + (u.get("output_tokens") or 0)) or 0)
+        except OSError:
+            continue
+    cache.update(key=key, ts=now, used=used)
+    return used
+
+
 def model_context_limit(tool: str, model: str) -> int:
     """Busca somente limites de contexto publicados no catálogo local."""
     try:
@@ -701,12 +742,26 @@ def _history_scan_jsonl(path: Path, st: dict, parser, delta: dict) -> None:
                     break  # última linha incompleta: fica pro próximo ciclo
                 st["offset"] = f.tell()
                 line = raw.decode("utf-8", errors="ignore")
+                if '"session_meta"' in line:
+                    # modelo da sessao (Codex): base_instructions.provenance.model
+                    try:
+                        meta = json.loads(line).get("payload") or {}
+                        prov = (meta.get("base_instructions") or {}).get("provenance") or {}
+                        sess_model = prov.get("model") or meta.get("model")
+                        if sess_model:
+                            st["model"] = str(sess_model)
+                    except (json.JSONDecodeError, AttributeError):
+                        pass
+                    continue
                 if '"usage"' not in line and '"token_count"' not in line:
                     continue
                 try:
-                    parser(delta, json.loads(line))
+                    rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if st.get("model") and isinstance(rec, dict):
+                    rec.setdefault("_buddy_model", st["model"])
+                parser(delta, rec)
         st["size"] = size
     except OSError:
         return
@@ -719,7 +774,7 @@ def _history_codex(rows: dict, d: dict) -> None:
     ts = parse_iso(d.get("timestamp", ""))
     if not ts or not u:
         return
-    model = str(info.get("model", "codex"))
+    model = str(info.get("model") or d.get("_buddy_model") or "codex")
     acc = rows.setdefault(ts.date().isoformat(), {}).setdefault(
         "codex|" + model,
         {"tool": "codex", "model": model, "input": 0, "output": 0, "cache": 0, "tokens": 0, "cost": 0.0},
@@ -730,8 +785,10 @@ def _history_codex(rows: dict, d: dict) -> None:
     acc["output"] += out
     acc["cache"] += cached
     acc["tokens"] += inp + out
-    # input_tokens do Codex inclui os de cache: cobra cache_read à parte
-    acc["cost"] += _cost_usd(model_price("codex", model), max(0, inp - cached), out, cache_read=cached)
+    # input_tokens do Codex inclui os de cache: cobra cache_read à parte.
+    # Sem modelo identificado (arquivo antigo), estima pelo modelo atual dele.
+    price = model_price("codex", model) or model_price("codex", "gpt-6-luna") or model_price("codex", "gpt-5-codex")
+    acc["cost"] += _cost_usd(price, max(0, inp - cached), out, cache_read=cached)
 
 
 def _history_claude(rows: dict, d: dict) -> None:
@@ -1082,6 +1139,7 @@ def collect(installed: dict, state: dict) -> dict:
         entry = {
             "id": tid, "name": name, "total": total, "today": today,
             "pct": -1, "resetAt": 0, "window": "",
+            "quotaUsed": 0, "quotaTotal": -1, "quotaEstimated": False,
         }
         ctx = latest_context_detailed(tid)
         used_ctx, limit_ctx = ctx["used"], ctx["limit"]
@@ -1099,6 +1157,8 @@ def collect(installed: dict, state: dict) -> dict:
             entry["week"] = week
             entry["window"] = "7d"
             entry["resetAt"] = int(week_reset or 0)
+            entry["quotaUsed"] = int(week)
+            entry["quotaTotal"] = int(manual)
 
         # Codex: usa o percentual mais alto entre as janelas oficiais ativas
         # (por exemplo, 5h e 7 dias), para refletir a cota mais próxima do limite.
@@ -1127,6 +1187,13 @@ def collect(installed: dict, state: dict) -> dict:
                         "7d" if minutes == 10080 else
                         f"{minutes}m" if minutes > 0 else ""
                     )
+                    # total x consumido da janela oficial: consumido sai dos logs;
+                    # o total e estimado do used_percent oficial (a conta nao expoe o teto em tokens)
+                    used_win = scan_codex_window_tokens(state, entry["resetAt"], minutes)
+                    entry["quotaUsed"] = used_win
+                    entry["quotaEstimated"] = True
+                    if raw >= 1 and used_win > 0:
+                        entry["quotaTotal"] = int(round(used_win / (raw / 100.0)))
 
         tools.append(entry)
 

@@ -103,6 +103,7 @@ function renderCards(data) {
       ${(t.costToday > 0) ? `<div class="muted">$${Number(t.costToday).toFixed(2)} hoje${t.budgetPct >= 0 ? ` · orçamento ${t.budgetPct}%` : ""}</div>` : ""}
       ${t.pct >= 0 ? `<div class="bar"><i class="${pctClass(t.pct)}" style="width:${t.pct}%"></i></div>
         <div class="muted">limite ${t.pct}%${t.resetAt ? " · reset " + esc(new Date(t.resetAt * 1000).toLocaleString()) : ""}</div>` : ""}
+      ${t.quotaTotal > 0 ? `<div class="muted">cota: ${fmt(t.quotaUsed)} / ${t.quotaEstimated ? "~" : ""}${fmt(t.quotaTotal)} (${t.pct}%)</div>` : ""}
     </div>`).join("") || '<div class="card muted">nenhuma CLI detectada</div>';
 
   document.getElementById("models").innerHTML = (data.models || []).map(m => `
