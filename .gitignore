@@ -1,4 +1,6 @@
 .buddy_state.json
 .buddy_state.json.tmp
+.buddy_token
+.buddy_history.db*
 __pycache__/
 firmware/buddy/config.h

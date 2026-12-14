@@ -1,0 +1,12 @@
+[Unit]
+Description=Buddy Agent (tokens de IA para o Buddy ESP8266)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/projects/buddy/agent/buddy_agent.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

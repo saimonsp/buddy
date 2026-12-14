@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Buddy Agent</title>
+<style>
+:root { color-scheme: dark; }
+body { font-family: system-ui, sans-serif; background: #0e1116; color: #e8eaed; margin: 0; padding: 24px; }
+h1 { font-size: 1.3rem; margin: 0; }
+.sub { color: #9aa4b2; font-size: .85rem; margin: 2px 0 20px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
+.card { background: #161b22; border: 1px solid #2a3140; border-radius: 10px; padding: 14px 16px; }
+.card h2 { font-size: .95rem; margin: 0 0 6px; color: #79b8ff; }
+.big { font-size: 1.5rem; font-weight: 600; }
+.muted { color: #9aa4b2; font-size: .78rem; }
+.bar { height: 8px; background: #2a3140; border-radius: 4px; margin-top: 10px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: #58a6ff; border-radius: 4px; }
+.bar i.warn { background: #d29922; } .bar i.crit { background: #f85149; }
+.bar.m i { background: #3fb950; }
+table { width: 100%; border-collapse: collapse; font-size: .85rem; margin-top: 8px; }
+th, td { padding: 5px 6px; text-align: right; border-bottom: 1px solid #2a3140; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+th { color: #9aa4b2; font-weight: 500; }
+section { background: #161b22; border: 1px solid #2a3140; border-radius: 10px; padding: 14px 16px; margin-top: 14px; }
+section h2 { font-size: 1rem; margin: 0 0 10px; color: #79b8ff; }
+svg { width: 100%; height: 170px; }
+.src { margin: 14px 0; color: #9aa4b2; font-size: .8rem; }
+.src a { color: #7ee787; }
+.ok { color: #7ee787; } .off { color: #f85149; }
+.err { color: #f85149; font-size: .85rem; margin: 0 0 14px; min-height: 1.1em; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+.controls .lbl { color: #9aa4b2; font-size: .8rem; margin-right: 2px; }
+.btn { background: #21262d; color: #e8eaed; border: 1px solid #30363d; border-radius: 6px; padding: 5px 10px; font-size: .8rem; cursor: pointer; }
+.btn:hover { background: #30363d; }
+.btn.sel { background: #1f6feb; border-color: #1f6feb; }
+</style>
+</head>
+<body>
+<h1>🤖 Buddy Agent</h1>
+<p class="sub" id="sub">carregando…</p>
+<p class="err" id="err"></p>
+<div class="controls">
+  <span class="lbl">histórico:</span>
+  <button class="btn sel" id="d7">7 dias</button>
+  <button class="btn" id="d30">30 dias</button>
+  <span class="lbl" style="margin-left:12px">alertas:</span>
+  <button class="btn" id="snooze1h">soneca 1h</button>
+  <button class="btn" id="unsnooze">cancelar soneca</button>
+  <span class="lbl" style="margin-left:12px">noite:</span>
+  <button class="btn sel" data-night="auto">auto</button>
+  <button class="btn" data-night="on">sempre</button>
+  <button class="btn" data-night="off">nunca</button>
+  <button class="btn" id="dismiss">dispensar pendentes</button>
+</div>
+<div class="grid" id="tools"></div>
+<section>
+  <h2 id="chartTitle">Uso dos últimos 7 dias</h2>
+  <svg id="chart" viewBox="0 0 560 170" preserveAspectRatio="none"></svg>
+  <div id="legend" class="muted" style="margin-top:6px"></div>
+</section>
+<section>
+  <h2>Modelos hoje</h2>
+  <table><thead><tr><th>modelo</th><th>tokens</th><th>saída</th><th>cache</th><th>custo</th></tr></thead>
+  <tbody id="models"></tbody></table>
+</section>
+<p class="src">
+  <span id="status"></span> · <a href="/data">/data</a> · <a href="/history">/history</a> · <a href="/ping">/ping</a> · <a href="/alert">/alert (POST)</a> · <a href="/control">/control (POST)</a> — atualiza a cada 15 s
+</p>
+<script>
+const fmt = n => n >= 1e9 ? (n/1e9).toFixed(2)+"B" : n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? (n/1e3).toFixed(1)+"K" : String(n);
+const esc = s => String(s ?? "").replace(/[&<"]/g, c => ({"&":"&amp;","<":"&lt;",'"':"&quot;"}[c]));
+const pctClass = p => p >= 90 ? "crit" : p >= 80 ? "warn" : "";
+const errEl = document.getElementById("err");
+const showErr = msg => { errEl.textContent = msg || ""; };
+let histDays = 7;
+let refreshing = false;
+
+async function fetchJson(url, opts = {}, ms = 10000) {
+  const init = { ...opts };
+  try { init.signal = AbortSignal.timeout(ms); } catch (_) {}
+  const r = await fetch(url, init);
+  if (!r.ok) throw new Error(url + " HTTP " + r.status);
+  return r.json();
+}
+
+function renderCards(data) {
+  document.getElementById("sub").textContent =
+    `total ${fmt(data.total)} tokens · hoje ${fmt(data.today)}` +
+    (data.night ? " · 🌙 modo noturno" : "") +
+    (data.nightOverride ? ` · noite: ${data.nightOverride}` : "") +
+    (data.snoozeUntil * 1000 > Date.now() ? ` · 💤 soneca até ${new Date(data.snoozeUntil * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}` : "");
+
+  document.querySelectorAll("[data-night]").forEach(b =>
+    b.classList.toggle("sel", b.dataset.night === (data.nightOverride || "auto")));
+
+  document.getElementById("tools").innerHTML = data.tools.map(t => `
+    <div class="card">
+      <h2>${esc(t.name)} <span class="muted">${esc(t.window)}</span></h2>
+      <div class="big">${fmt(t.total)}</div>
+      <div class="muted">hoje ${fmt(t.today)}${t.contextPct >= 0 ? ` · contexto ${t.contextPct}%` : ""}${t.etaHours >= 0 ? ` · ~${t.etaHours}h p/ limite` : ""}${t.tpm >= 100000 ? ` · ${fmt(t.tpm)} tok/min` : ""}</div>
+      ${(t.project || t.session) ? `<div class="muted" title="${esc(t.cwd || "")}">📁 ${esc(t.project || "—")}${t.session ? ` · sessão ${esc(t.session)}` : ""}</div>` : ""}
+      ${(t.costToday > 0) ? `<div class="muted">$${Number(t.costToday).toFixed(2)} hoje${t.budgetPct >= 0 ? ` · orçamento ${t.budgetPct}%` : ""}</div>` : ""}
+      ${t.pct >= 0 ? `<div class="bar"><i class="${pctClass(t.pct)}" style="width:${t.pct}%"></i></div>
+        <div class="muted">limite ${t.pct}%${t.resetAt ? " · reset " + esc(new Date(t.resetAt * 1000).toLocaleString()) : ""}</div>` : ""}
+    </div>`).join("") || '<div class="card muted">nenhuma CLI detectada</div>';
+
+  document.getElementById("models").innerHTML = (data.models || []).map(m => `
+    <tr><td>${esc(m.tool)[0].toUpperCase()} ${esc(m.short || m.model)}</td>
+    <td>${fmt(m.tokens)}</td><td>${fmt(m.output)}</td><td>${fmt(m.cache)}</td>
+    <td>${m.cost > 0 ? "$" + m.cost.toFixed(2) : "—"}</td></tr>`).join("")
+    || '<tr><td colspan="5" class="muted">sem uso hoje</td></tr>';
+
+  const at = (data.tools || []).find(t => t.id === data.activeTool);
+  document.getElementById("status").innerHTML = data.active
+    ? '<span class="ok">● trabalhando: ' + esc(at ? at.name : (data.activeTool || "CLI")) + "</span>"
+    : '<span class="off">○ nenhuma CLI trabalhando agora</span>';
+}
+
+function renderChart(hist) {
+  document.getElementById("chartTitle").textContent = `Uso dos últimos ${histDays} dias`;
+  const palette = { codex: "#58a6ff", claude: "#a371f7", opencode: "#3fb950" };
+  const days = [...new Set((hist.items || []).map(i => i.date))].sort();
+  const perDay = {}, totals = {};
+  for (const d of days) perDay[d] = {};
+  for (const i of (hist.items || [])) {
+    (perDay[i.date] ||= {});
+    perDay[i.date][i.tool] = (perDay[i.date][i.tool] || 0) + i.tokens;
+    totals[i.tool] = (totals[i.tool] || 0) + i.tokens;
+  }
+  const max = Math.max(1, ...days.map(d => Object.values(perDay[d]).reduce((a, b) => a + b, 0)));
+  const bw = days.length ? 560 / days.length : 560, gap = Math.min(18, bw / 5);
+  let svg = "", legend = "";
+  days.forEach((d, idx) => {
+    let y = 160, x = idx * bw + gap / 2;
+    for (const [tool, val] of Object.entries(perDay[d])) {
+      const h = val / max * 145;
+      y -= h;
+      svg += `<rect x="${x}" y="${y}" width="${bw - gap}" height="${h}" fill="${palette[tool] || "#8b949e"}"><title>${d} ${tool}: ${fmt(val)}</title></rect>`;
+    }
+    svg += `<text x="${x + (bw - gap) / 2}" y="168" font-size="9" fill="#9aa4b2" text-anchor="middle">${d.slice(5)}</text>`;
+  });
+  for (const [tool, val] of Object.entries(totals))
+    legend += `<span style="color:${palette[tool] || "#8b949e"}">■ ${esc(tool)}: ${fmt(val)}</span>&nbsp;&nbsp;`;
+  document.getElementById("chart").innerHTML = svg;
+  document.getElementById("legend").innerHTML = legend || "sem dados no período";
+}
+
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    let data;
+    try {
+      data = await fetchJson("/data");
+    } catch (e) {
+      showErr("agente sem resposta em /data (" + e.message + ") — tentando de novo em 15s…");
+      return;
+    }
+    showErr("");
+    renderCards(data);  // cartões não dependem do histórico
+    try {
+      const hist = await fetchJson("/history?days=" + histDays);
+      renderChart(hist);
+    } catch (e) {
+      showErr("histórico indisponível (" + e.message + ") — cartões seguem atualizados");
+    }
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function control(body) {
+  try {
+    await fetchJson("/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    showErr("");
+    refresh();
+  } catch (e) {
+    showErr("controle recusado (" + e.message + ") — com token configurado no agente, controles exigem credencial (use curl)");
+  }
+}
+
+document.getElementById("d7").onclick = () => { histDays = 7; document.getElementById("d7").classList.add("sel"); document.getElementById("d30").classList.remove("sel"); refresh(); };
+document.getElementById("d30").onclick = () => { histDays = 30; document.getElementById("d30").classList.add("sel"); document.getElementById("d7").classList.remove("sel"); refresh(); };
+document.getElementById("snooze1h").onclick = () => control({ action: "snooze", minutes: 60 });
+document.getElementById("unsnooze").onclick = () => control({ action: "unsnooze" });
+document.getElementById("dismiss").onclick = () => control({ action: "dismiss" });
+document.querySelectorAll("[data-night]").forEach(b => b.onclick = () => control({ action: "night", value: b.dataset.night }));
+
+refresh();
+setInterval(refresh, 15000);
+</script>
+</body>
+</html>

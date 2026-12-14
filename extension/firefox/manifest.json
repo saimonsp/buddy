@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "name": "Buddy Notifier",
+  "version": "1.0.0",
+  "description": "Avisa o Buddy (ESP8266) quando Claude ou ChatGPT terminam de responder no browser.",
+  "permissions": [
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "scripts": ["bg.js"],
+    "persistent": false
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://claude.ai/*"],
+      "js": ["content.js"]
+    },
+    {
+      "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
+      "js": ["content.js"]
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "buddy-notifier@buddy.local",
+      "strict_min_version": "109.0"
+    }
+  }
+}
